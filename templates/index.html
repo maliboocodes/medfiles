@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PDF Sorter</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet" />
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.3/font/bootstrap-icons.css" rel="stylesheet" />
+  <style>
+    body { background: #f0f4f8; font-family: 'Segoe UI', sans-serif; }
+    .navbar { background: #1e3a5f !important; }
+    .card { border: none; border-radius: 12px; box-shadow: 0 2px 12px rgba(0,0,0,.08); }
+    .card-header { background: #2b5797; color: #fff; border-radius: 12px 12px 0 0 !important; font-weight: 600; }
+    .badge-group { background: #5b8dee; }
+    .badge-dup  { background: #e74c3c; }
+    .file-row { cursor: pointer; transition: background .15s; }
+    .file-row:hover { background: #eef2ff; }
+    .file-row.selected { background: #dce8ff; }
+    .file-row.is-dup td:first-child { border-left: 3px solid #e74c3c; }
+    .step-badge {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 28px; height: 28px; border-radius: 50%;
+      background: #2b5797; color: #fff; font-weight: 700; font-size: .85rem; margin-right: 8px;
+    }
+    #toast-container { position: fixed; bottom: 1rem; right: 1rem; z-index: 9999; }
+    .spinner-sm { width: 1rem; height: 1rem; }
+    .tag { display:inline-block; padding:2px 8px; border-radius:12px; font-size:.75rem; font-weight:600; }
+    .tag-dup   { background:#fde8e8; color:#c0392b; }
+    .tag-group { background:#e8f0fe; color:#1a56db; }
+    #file-table th { position: sticky; top: 0; background: #f8f9fa; z-index: 1; }
+    .table-wrapper { max-height: 480px; overflow-y: auto; }
+  </style>
+</head>
+<body>
+<nav class="navbar navbar-dark px-4 py-2 mb-4">
+  <span class="navbar-brand fw-bold fs-5"><i class="bi bi-file-earmark-pdf-fill me-2"></i>PDF Sorter</span>
+  <span class="text-white-50 small" id="nav-summary"></span>
+</nav>
+
+<div class="container-fluid px-4">
+  <div class="row g-4">
+
+    <!-- LEFT COLUMN: Controls -->
+    <div class="col-lg-4">
+
+      <!-- Step 1: Scan -->
+      <div class="card mb-4">
+        <div class="card-header"><span class="step-badge">1</span>Scan Directory</div>
+        <div class="card-body">
+          <div class="input-group">
+            <input id="dir-input" type="text" class="form-control" placeholder="/path/to/pdfs" />
+            <button class="btn btn-primary" onclick="scanDir()">
+              <i class="bi bi-search"></i> Scan
+            </button>
+          </div>
+          <div id="scan-result" class="mt-2 small text-muted"></div>
+        </div>
+      </div>
+
+      <!-- Step 2: Duplicates -->
+      <div class="card mb-4">
+        <div class="card-header"><span class="step-badge">2</span>Remove Duplicates</div>
+        <div class="card-body">
+          <div id="dup-info" class="mb-3 small text-muted">Scan a directory to detect duplicates.</div>
+          <button class="btn btn-danger w-100" onclick="deleteDuplicates()">
+            <i class="bi bi-trash3"></i> Delete All Duplicates
+          </button>
+        </div>
+      </div>
+
+      <!-- Step 3: Groups -->
+      <div class="card mb-4">
+        <div class="card-header"><span class="step-badge">3</span>Group Files</div>
+        <div class="card-body">
+          <button class="btn btn-outline-primary w-100 mb-3" onclick="autoGroup()">
+            <i class="bi bi-magic"></i> Auto-Group by Prefix
+          </button>
+          <hr class="my-2" />
+          <p class="small text-muted mb-2">Or manually group selected files:</p>
+          <div class="input-group input-group-sm">
+            <input id="group-name" type="text" class="form-control" placeholder="Group name…" />
+            <button class="btn btn-primary" onclick="assignGroup()">Assign</button>
+          </div>
+          <button class="btn btn-link btn-sm text-danger mt-1 p-0" onclick="clearGroups()">
+            Clear groups on selected
+          </button>
+        </div>
+      </div>
+
+      <!-- Step 4: Rename -->
+      <div class="card mb-4">
+        <div class="card-header"><span class="step-badge">4</span>Rename Files</div>
+        <div class="card-body">
+          <p class="small text-muted mb-1">Pattern tokens: <code>{name}</code> <code>{group}</code> <code>{n}</code> <code>{pages}</code></p>
+          <div class="input-group input-group-sm mb-2">
+            <input id="rename-pattern" type="text" class="form-control" value="{group}_{n}" placeholder="{group}_{n}" />
+            <button class="btn btn-primary" onclick="renameFiles()">Rename Selected</button>
+          </div>
+          <div id="rename-result" class="small text-muted"></div>
+        </div>
+      </div>
+
+      <!-- Step 5: Export -->
+      <div class="card mb-4">
+        <div class="card-header"><span class="step-badge">5</span>Export to Spreadsheet</div>
+        <div class="card-body">
+          <p class="small text-muted">Downloads an Excel file with all file info, groups, and duplicate flags.</p>
+          <button class="btn btn-success w-100" onclick="exportSheet()">
+            <i class="bi bi-file-earmark-excel"></i> Download Excel
+          </button>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- RIGHT COLUMN: File List -->
+    <div class="col-lg-8">
+      <div class="card">
+        <div class="card-header d-flex align-items-center justify-content-between">
+          <span><i class="bi bi-files me-2"></i>Files</span>
+          <div class="d-flex gap-2 align-items-center">
+            <input id="search-box" type="text" class="form-control form-control-sm" placeholder="Filter…" style="width:180px" oninput="renderTable()" />
+            <button class="btn btn-sm btn-outline-light" onclick="selectAll()">All</button>
+            <button class="btn btn-sm btn-outline-light" onclick="selectNone()">None</button>
+            <button class="btn btn-sm btn-outline-light" onclick="selectDuplicates()">Dupes</button>
+          </div>
+        </div>
+        <div class="card-body p-0">
+          <div class="table-wrapper">
+            <table class="table table-sm mb-0" id="file-table">
+              <thead>
+                <tr>
+                  <th style="width:36px"><input type="checkbox" id="check-all" onchange="toggleAll(this)" /></th>
+                  <th>File Name</th>
+                  <th>Group</th>
+                  <th>Size</th>
+                  <th>Pages</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody id="file-tbody">
+                <tr><td colspan="6" class="text-center text-muted py-5">No files loaded. Scan a directory to get started.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card-footer small text-muted" id="selection-info">0 selected</div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<!-- Toast container -->
+<div id="toast-container"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+let allFiles = [];
+let selected = new Set();
+
+// ── API helpers ──────────────────────────────────────────
+async function api(path, method = 'GET', body = null) {
+  const opts = { method, headers: { 'Content-Type': 'application/json' } };
+  if (body) opts.body = JSON.stringify(body);
+  const res = await fetch(path, opts);
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || 'Request failed');
+  return data;
+}
+
+// ── Step 1: Scan ─────────────────────────────────────────
+async function scanDir() {
+  const dir = document.getElementById('dir-input').value.trim();
+  if (!dir) return toast('Enter a directory path.', 'warning');
+  try {
+    const data = await api('/api/scan', 'POST', { directory: dir });
+    allFiles = data.files;
+    selected.clear();
+    renderTable();
+    const dupes = allFiles.filter(f => f.is_duplicate).length;
+    document.getElementById('scan-result').textContent =
+      `Found ${data.count} PDF(s) in ${dir}.`;
+    updateDupInfo();
+    updateNavSummary();
+    toast(`Scanned ${data.count} files, ${dupes} duplicate(s) found.`, 'success');
+  } catch(e) { toast(e.message, 'danger'); }
+}
+
+// ── Step 2: Delete dupes ──────────────────────────────────
+async function deleteDuplicates() {
+  const dupes = allFiles.filter(f => f.is_duplicate).length;
+  if (!dupes) return toast('No duplicates to delete.', 'info');
+  if (!confirm(`Permanently delete ${dupes} duplicate file(s)?`)) return;
+  try {
+    const data = await api('/api/duplicates/delete', 'POST');
+    allFiles = data.files;
+    selected.clear();
+    renderTable();
+    updateDupInfo();
+    updateNavSummary();
+    toast(`Deleted ${data.deleted} duplicate(s).`, 'success');
+  } catch(e) { toast(e.message, 'danger'); }
+}
+
+// ── Step 3: Groups ────────────────────────────────────────
+async function autoGroup() {
+  if (!allFiles.length) return toast('Scan a directory first.', 'warning');
+  try {
+    const data = await api('/api/group/auto', 'POST');
+    allFiles = data.files;
+    renderTable();
+    updateNavSummary();
+    toast('Auto-grouped by filename prefix.', 'success');
+  } catch(e) { toast(e.message, 'danger'); }
+}
+
+async function assignGroup() {
+  const group = document.getElementById('group-name').value.trim();
+  if (!group) return toast('Enter a group name.', 'warning');
+  if (!selected.size) return toast('Select files first.', 'warning');
+  try {
+    const data = await api('/api/group/assign', 'POST', { paths: [...selected], group });
+    allFiles = data.files;
+    renderTable();
+    updateNavSummary();
+    toast(`Assigned group "${group}" to ${selected.size} file(s).`, 'success');
+  } catch(e) { toast(e.message, 'danger'); }
+}
+
+async function clearGroups() {
+  if (!selected.size) return toast('Select files first.', 'warning');
+  try {
+    const data = await api('/api/group/clear', 'POST', { paths: [...selected] });
+    allFiles = data.files;
+    renderTable();
+    toast('Cleared groups on selected files.', 'success');
+  } catch(e) { toast(e.message, 'danger'); }
+}
+
+// ── Step 4: Rename ────────────────────────────────────────
+async function renameFiles() {
+  if (!selected.size) return toast('Select files to rename.', 'warning');
+  const pattern = document.getElementById('rename-pattern').value.trim();
+  if (!pattern) return toast('Enter a rename pattern.', 'warning');
+  try {
+    const data = await api('/api/rename', 'POST', { paths: [...selected], pattern });
+    allFiles = data.files;
+    selected.clear();
+    renderTable();
+    const renamed = data.results.filter(r => r.status === 'renamed').length;
+    document.getElementById('rename-result').textContent =
+      `${renamed}/${data.results.length} file(s) renamed.`;
+    toast(`Renamed ${renamed} file(s).`, 'success');
+  } catch(e) { toast(e.message, 'danger'); }
+}
+
+// ── Step 5: Export ────────────────────────────────────────
+async function exportSheet() {
+  if (!allFiles.length) return toast('Scan a directory first.', 'warning');
+  try {
+    const res = await fetch('/api/export', { method: 'POST', headers: {'Content-Type':'application/json'}, body: '{}' });
+    if (!res.ok) { const d = await res.json(); throw new Error(d.error); }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = 'pdf_inventory.xlsx'; a.click();
+    URL.revokeObjectURL(url);
+    toast('Spreadsheet downloaded.', 'success');
+  } catch(e) { toast(e.message, 'danger'); }
+}
+
+// ── Table rendering ───────────────────────────────────────
+function renderTable() {
+  const q = document.getElementById('search-box').value.toLowerCase();
+  const tbody = document.getElementById('file-tbody');
+  const filtered = allFiles.filter(f =>
+    f.name.toLowerCase().includes(q) || (f.group || '').toLowerCase().includes(q)
+  );
+
+  if (!filtered.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted py-4">No files match the filter.</td></tr>';
+    updateSelectionInfo();
+    return;
+  }
+
+  tbody.innerHTML = filtered.map(f => {
+    const sel = selected.has(f.path);
+    const dupTag = f.is_duplicate
+      ? `<span class="tag tag-dup ms-1"><i class="bi bi-files"></i> dup</span>` : '';
+    const grpTag = f.group
+      ? `<span class="tag tag-group">${esc(f.group)}</span>` : '<span class="text-muted">—</span>';
+    return `
+      <tr class="file-row${sel ? ' selected' : ''}${f.is_duplicate ? ' is-dup' : ''}"
+          onclick="toggleRow('${esc(f.path)}', event)">
+        <td><input type="checkbox" ${sel ? 'checked' : ''} onclick="event.stopPropagation();toggleRow('${esc(f.path)}',event)" /></td>
+        <td title="${esc(f.path)}">${esc(f.name)}${dupTag}</td>
+        <td>${grpTag}</td>
+        <td>${f.size_human}</td>
+        <td>${f.pages ?? '—'}</td>
+        <td>${f.is_duplicate
+          ? `<span class="badge badge-dup bg-danger">Duplicate</span>`
+          : `<span class="badge bg-success">Unique</span>`}</td>
+      </tr>`;
+  }).join('');
+  updateSelectionInfo();
+}
+
+function toggleRow(path, e) {
+  if (e && e.target.type === 'checkbox') {
+    if (e.target.checked) selected.add(path); else selected.delete(path);
+  } else {
+    if (selected.has(path)) selected.delete(path); else selected.add(path);
+  }
+  renderTable();
+}
+
+function toggleAll(cb) {
+  if (cb.checked) allFiles.forEach(f => selected.add(f.path));
+  else selected.clear();
+  renderTable();
+}
+
+function selectAll()        { allFiles.forEach(f => selected.add(f.path)); renderTable(); }
+function selectNone()       { selected.clear(); renderTable(); }
+function selectDuplicates() { allFiles.filter(f => f.is_duplicate).forEach(f => selected.add(f.path)); renderTable(); }
+
+function updateSelectionInfo() {
+  document.getElementById('selection-info').textContent =
+    `${selected.size} of ${allFiles.length} file(s) selected`;
+}
+
+function updateDupInfo() {
+  const dupes = allFiles.filter(f => f.is_duplicate).length;
+  document.getElementById('dup-info').innerHTML = dupes
+    ? `<span class="text-danger fw-semibold">${dupes} duplicate(s) detected.</span> Click below to remove them.`
+    : `<span class="text-success"><i class="bi bi-check-circle"></i> No duplicates found.</span>`;
+}
+
+function updateNavSummary() {
+  const total = allFiles.length;
+  const dupes = allFiles.filter(f => f.is_duplicate).length;
+  const groups = new Set(allFiles.map(f => f.group).filter(Boolean)).size;
+  document.getElementById('nav-summary').textContent =
+    `${total} files · ${dupes} dupes · ${groups} groups`;
+}
+
+function esc(str) {
+  return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+// ── Toast ─────────────────────────────────────────────────
+function toast(msg, type = 'info') {
+  const c = document.getElementById('toast-container');
+  const id = 'toast-' + Date.now();
+  c.insertAdjacentHTML('beforeend', `
+    <div id="${id}" class="toast align-items-center text-bg-${type} border-0 show mb-2" role="alert">
+      <div class="d-flex">
+        <div class="toast-body">${msg}</div>
+        <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast"></button>
+      </div>
+    </div>`);
+  setTimeout(() => document.getElementById(id)?.remove(), 4000);
+}
+</script>
+</body>
+</html>
